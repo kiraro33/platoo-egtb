@@ -1,0 +1,7 @@
+mktb
+mktb.exe
+*.mktb
+*.mktbz
+*.mktbe
+*.tmp
+__pycache__/
