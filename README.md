@@ -1,96 +1,114 @@
-# platoo-egtb: Makruk endgame tablebases
+<div align="center">
 
-Exact endgame tables for **Makruk (Thai chess)** with up to **5 pieces** (both Khuns included), under
-the Thai counting rules of 2569 (นับศักดิ์กระดาน / นับศักดิ์หมาก). Every position of every material
-is solved: who wins, and whether the win fits inside the count.
+  <img src="assets/platoo-logo.png" alt="Platoo logo" width="220">
 
-- **Tables (download):** [huggingface.co/datasets/kiraro33/platoo-egtb-5men](https://huggingface.co/datasets/kiraro33/platoo-egtb-5men)
-  holds 145 `.mktbe` files (5 with 3 pieces, 30 with 4, 110 with 5), 10.5 GB.
-- **Engine:** [platoo-engine](https://github.com/kiraro33/platoo-engine) reads them. Build it with `tb=yes`,
-  then `setoption name TBPath value <folder>`.
-- **This repository:** the generator `mktb`, the [file format](FORMAT.md), and tools to check
-  tables against an engine.
+  <h3>platoo-egtb</h3>
 
-## Use the tables
+  ฐานข้อมูลเผด็จหมากรุกไทย (Makruk endgame tablebases) สำหรับเอนจิน Platoo
+
+  [English](README.en.md) | **ภาษาไทย**
+
+</div>
+
+ฐานข้อมูลเผด็จหมาก (endgame tables) ของหมากรุกไทย คำนวณไว้ครบทุกตำแหน่งที่มีหมากบนกระดาน**ไม่เกิน 5 ตัว** (นับรวมขุนทั้งสองฝ่าย) ตามกติกาการนับศักดิ์ปี 2569 ทั้งนับศักดิ์กระดานและนับศักดิ์หมาก แต่ละตำแหน่งบอกได้ว่า:
+
+- ฝ่ายไหนชนะ
+- ต้องเดินอีกกี่ตา
+- ไล่จนได้ทันก่อนครบนับหรือไม่
+
+| | |
+|---|---|
+| ดาวน์โหลดไฟล์ | [huggingface.co/datasets/kiraro33/platoo-egtb-5men](https://huggingface.co/datasets/kiraro33/platoo-egtb-5men): ไฟล์ `.mktbe` 145 ไฟล์ ขนาดรวม 10.5 GB (หมาก 3 ตัว 5 ไฟล์, 4 ตัว 30 ไฟล์, 5 ตัว 110 ไฟล์) |
+| ใช้กับเอนจิน | [platoo-engine](https://github.com/kiraro33/platoo-engine): คอมไพล์ด้วย `tb=yes` แล้วสั่ง `setoption name TBPath value <โฟลเดอร์>` |
+| ใน repo นี้ | โปรแกรมสร้างฐานข้อมูล `mktb`, [รูปแบบไฟล์](FORMAT.md) (ภาษาอังกฤษ) และสคริปต์ตรวจความถูกต้องเทียบกับเอนจิน |
+
+## วิธีใช้ฐานข้อมูล
+
+ดาวน์โหลดไฟล์ทั้งหมด ตรวจ checksum ด้วยก็ได้แต่ไม่จำเป็น:
 
 ```
 huggingface-cli download kiraro33/platoo-egtb-5men --repo-type dataset --local-dir makruk-egtb
-sha256sum -c makruk-egtb/SHA256SUMS            # optional check
+sha256sum -c makruk-egtb/SHA256SUMS
 ```
 
-Then, in Platoo:
+จากนั้นบอก Platoo ว่าไฟล์อยู่ที่โฟลเดอร์ไหน:
 
 ```
 setoption name TBPath value /path/to/makruk-egtb
 ```
 
-When the root position is in the tables, Platoo prints a line like the one below. GUIs and bots
-can use it to accept or offer draws.
+ถ้าตำแหน่งที่ให้เอนจินคิดอยู่ในฐานข้อมูล Platoo จะพิมพ์บรรทัดนี้ออกมา:
 
 ```
 info string tb <win|draw|loss> <plies> raw <win|draw|loss> <bia|board|pieces|bare>
 ```
 
-- The first result already applies the count; `raw` is the result without any count.
-- The last word says which counting rule the position is under.
+- **ผลแรก** (`win`/`draw`/`loss` ตามด้วยจำนวน ply) คิดกติกาการนับรวมแล้ว เป็นผลจริงของเกม
+- **ผลหลังคำว่า `raw`** ไม่คิดการนับ บอกแค่ว่าถ้าเดินได้ไม่จำกัดใครจะชนะ
+- **คำสุดท้าย** บอกว่าตำแหน่งนั้นอยู่ในการนับแบบไหน:
+  - `bia`: ยังมีเบี้ยบนกระดาน จึงยังไม่เริ่มนับ
+  - `board`: นับศักดิ์กระดาน (ทั้งสองฝ่ายยังมีหมากนอกจากขุน)
+  - `pieces`: นับศักดิ์หมาก (ฝ่ายหนึ่งเหลือขุนตัวเดียว)
+  - `bare`: เหลือขุนตัวเดียวทั้งสองฝ่าย เสมอ
 
-## Build and run the generator
+โปรแกรม GUI และบอทใช้บรรทัดนี้ตัดสินใจขอเสมอหรือรับเสมอได้
+
+## สร้างฐานข้อมูลเอง
 
 ```
-bash build.sh                        # needs g++ (C++20), zstd, liblzma; see the script
-./mktb gen KRvK KSMvKN -d tables     # single tables (sub-tables are made on demand)
-bash generate_all.sh tables          # everything up to 5 pieces, then .mktbe for the engine
+bash build.sh                        # ต้องมี g++ (C++20), zstd และ liblzma (ดูในสคริปต์)
+./mktb gen KRvK KSMvKN -d tables     # สร้างเฉพาะชุดที่ต้องการ (ชุดย่อยที่ต้องใช้จะสร้างให้เอง)
+bash generate_all.sh tables          # สร้างครบทุกชุดไม่เกิน 5 ตัว แล้วแปลงเป็น .mktbe ให้เอนจินใช้
 ./mktb probe -d tables "8/8/8/4k3/8/8/8/R3K3 w - - 0 1"
 ```
 
-Commands:
+ชื่อชุดหมากเขียนเป็น `K<หมากขาว>vK<หมากดำ>` ตัวอักษรแทนหมากแต่ละชนิด:
 
-| command | what it does |
+| ตัวอักษร | หมาก |
 |---|---|
-| `gen <SIG...>` | generate tables (`.mktbz`, xz blocks) |
-| `pack <SIG...>` | write the engine format `.mktbe` (zstd blocks, checked by reading back) |
-| `probe [fen...]` | print the value of positions (also reads `.mktbe`) |
-| `sample <SIG> <n> <seed>` | print random legal positions with their values and legal moves |
+| `R` | เรือ |
+| `S` | โคน |
+| `N` | ม้า |
+| `M` | เม็ด |
+| `P` | เบี้ย |
 
-Options:
+ตัวอย่าง `KRSvKN` คือขุน เรือ โคน สู้กับขุนและม้า
 
-- `-t` sets the threads.
-- `-d` sets the table folder.
+### คำสั่ง
 
-Resources for all 145 tables:
+| คำสั่ง | ทำอะไร |
+|---|---|
+| `gen <ชุด...>` | สร้างฐานข้อมูล (ไฟล์ `.mktbz` บีบอัดเป็นบล็อกด้วย xz) |
+| `pack <ชุด...>` | แปลงเป็นไฟล์ `.mktbe` สำหรับเอนจิน (บีบอัดเป็นบล็อกด้วย zstd แล้วอ่านกลับมาตรวจทุกไฟล์) |
+| `probe [fen...]` | บอกผลของตำแหน่งที่ให้ไป (อ่านไฟล์ `.mktbe` ได้ด้วย) |
+| `sample <ชุด> <จำนวน> <seed>` | สุ่มตำแหน่งที่ถูกกติกา พร้อมผลและตาเดินที่เดินได้ |
 
-- Memory: at most 4.5 GB (peak, KSPvKP).
-- Time: about 2.5 hours on a 24-thread machine.
+ตัวเลือก:
 
-How it works:
+- `-t` จำนวน thread
+- `-d` โฟลเดอร์ที่เก็บไฟล์
 
-- Forward-iterative retrograde analysis, one byte per position, for both sides to move.
-- Captures and Bia promotions (to Met) lead into smaller tables, which `mktb` generates first.
+### ทรัพยากรที่ใช้ (สร้างครบ 145 ไฟล์)
 
-## Checks
+- หน่วยความจำสูงสุด 4.5 GB (ชุด KSPvKP)
+- ใช้เวลาประมาณ 2.5 ชั่วโมงบนเครื่อง 24 thread
 
-- `tools/verify_engine.py` compares, at random positions, the table's moves with the engine's
-  `go perft 1`. It also checks that each table value equals the minimax over its children, where
-  the engine applies every move and reports the counting state.
-- `tools/tb_engine_test.py` checks the engine's own table probing (root scores, mate distances,
-  best moves) against `mktb`.
+### หลักการ
 
-Both need a Platoo binary. See the usage notes at the top of each script.
+- ใช้ retrograde analysis คือคิดย้อนจากตำแหน่งจบเกม (รุกจน) กลับไปทีละตา จนได้ผลของทุกตำแหน่ง
+- เก็บ 1 byte ต่อตำแหน่ง และเก็บทั้งตอนขาวเดินและตอนดำเดิน
+- เมื่อมีการกินหมากหรือเบี้ยหงายเป็นเม็ด ตำแหน่งจะย้ายไปอยู่ในชุดที่มีหมากน้อยกว่า `mktb` จึงสร้างชุดเล็กเหล่านั้นก่อน
 
-## License
+## การตรวจความถูกต้อง
 
-- The code (`mktb.cpp`, scripts) is GPL-3.0, like Platoo and Stockfish (see `COPYING`).
-- The generated tables on Hugging Face are CC BY 4.0.
+- **`tools/verify_engine.py`** สุ่มตำแหน่งมาตรวจ 2 อย่าง:
+  1. ตาเดินในฐานข้อมูลต้องตรงกับ `go perft 1` ของเอนจิน
+  2. ค่าของทุกตำแหน่งต้องตรงกับผลที่ได้จากการคิดต่อหนึ่งตา (minimax) จากตำแหน่งถัดไปทุกตำแหน่ง โดยให้เอนจินเป็นคนเดินหมากและคำนวณสถานะการนับเอง
+- **`tools/tb_engine_test.py`** ตรวจส่วนที่เอนจินอ่านฐานข้อมูล ได้แก่คะแนน ระยะรุกจน และตาเดินที่เลือก เทียบกับ `mktb`
 
----
+ทั้งสองสคริปต์ต้องใช้ไฟล์โปรแกรม Platoo ที่คอมไพล์แล้ว วิธีใช้อยู่ที่หัวไฟล์ของแต่ละสคริปต์
 
-## ภาษาไทย
+## สัญญาอนุญาต
 
-ฐานข้อมูลเผด็จหมากรุกไทยแบบสมบูรณ์ ครอบคลุมทุกตำแหน่งที่มีหมากไม่เกิน 5 ตัว (รวมขุนทั้งสองฝ่าย) ตามกติกาการนับศักดิ์กระดานและนับศักดิ์หมากปี 2569 แต่ละตำแหน่งบอกได้ทั้งผลแพ้ชนะ และบอกได้ว่าชนะทันภายในการนับหรือไม่
-
-- **ดาวน์โหลดไฟล์:** [Hugging Face](https://huggingface.co/datasets/kiraro33/platoo-egtb-5men) มี 145 ไฟล์ ขนาด 10.5 GB
-- **ใช้กับเอนจิน:** [Platoo](https://github.com/kiraro33/platoo-engine) คอมไพล์ด้วย `tb=yes` แล้วสั่ง `setoption name TBPath value <โฟลเดอร์>`
-- **repo นี้มี:**
-  - โปรแกรมสร้างไฟล์ `mktb`
-  - เอกสารรูปแบบไฟล์ ([FORMAT.md](FORMAT.md), ภาษาอังกฤษ)
-  - สคริปต์ตรวจความถูกต้อง
+- โค้ด (`mktb.cpp` และสคริปต์) ใช้ GPL-3.0 เหมือน Platoo และ Stockfish (ดูไฟล์ `COPYING`)
+- ไฟล์ฐานข้อมูลบน Hugging Face ใช้ CC BY 4.0
