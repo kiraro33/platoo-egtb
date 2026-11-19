@@ -6,7 +6,8 @@ Its root score comes from the tables (root move ranking), so it must match the
 mktb value read with the counting horizon of the position:
   - win/draw/loss must agree,
   - pieces' honor (exact DTM): `score mate N` with N = (d + 1) / 2, or -d / 2,
-  - the best move's child must have the best table value (checked through mktb probe).
+  - the best move's child must have the best table value (checked through mktb probe;
+    with Bia the value is the DTZ of format v2).
 Indexing, colour flip and mirror errors show up as mismatches.
 
   python tb_engine_test.py --engine ./platoo --mktb ./mktb --tbpath tables --dir tables \
@@ -17,7 +18,7 @@ import argparse
 import re
 import sys
 
-from verify_engine import DRAW, INVALID, Engine, add_wsl_arg, horizon, parse_val, use_wsl, wsl
+from verify_engine import DRAW, INVALID, Engine, add_wsl_arg, horizon, men, parse_val, piece_at, use_wsl, wsl
 
 
 def has_bia(fen):
@@ -103,8 +104,8 @@ def main():
             if v != DRAW and v <= h and v % 2 == 1:
                 # a win: the move's cost in the parent's metric (mktb) equals the table value
                 opp_loses = cv != DRAW and cv % 2 == 0
-                if has_bia(fen) and not has_bia(kid):
-                    good = v == 1 and opp_loses  # removes the last Bia
+                if has_bia(fen) and (men(kid) < men(fen) or piece_at(fen, best[:2]) in "Pp"):
+                    good = v == 1 and opp_loses  # a winning zeroing move (DTZ 1, format v2)
                 elif not has_bia(fen) and not bare(fen, "w") and not bare(fen, "b") and (bare(kid, "w") or bare(kid, "b")):
                     good = v in (1, 3) and opp_loses  # board -> pieces' honor
                 else:

@@ -128,9 +128,20 @@ def horizon(count, stm):
 
 
 def expected(children, board_table):
-    """Minimax over children: list of (child_value, conversion_horizon or None, starts_count)."""
+    """Minimax over children: list of (child_value, conversion_horizon or None, starts_count, zeroing).
+
+    zeroing: a Bia move or capture between two tables with Bia (format v2: the DTZ
+    counts such a move 1 if it wins and 2 if it loses, only the child's result matters)."""
     win, loss, blocked = None, 0, False
-    for cv, conv_h, start in children:
+    for cv, conv_h, start, zero in children:
+        if zero:
+            if cv == DRAW:
+                blocked = True
+            elif cv % 2 == 0:
+                win = 1 if win is None else min(win, 1)
+            else:
+                loss = max(loss, 2)
+            continue
         if start:
             # this move removed the last Bia: a count starts with horizon conv_h
             if cv == 0 or (cv != DRAW and cv % 2 == 0 and cv <= conv_h):
@@ -166,6 +177,25 @@ def expected(children, board_table):
 
 def has_bia(fen):
     return any(c in "Pp" for c in fen.split()[0])
+
+
+def piece_at(fen, sq):
+    """Piece letter on a square such as 'e4' ('' if empty)."""
+    rows = fen.split()[0].split("/")
+    row = rows[8 - int(sq[1])]
+    f = 0
+    for ch in row:
+        if ch.isdigit():
+            f += int(ch)
+        else:
+            if f == ord(sq[0]) - ord("a"):
+                return ch
+            f += 1
+    return ""
+
+
+def men(fen):
+    return sum(c.isalpha() for c in fen.split()[0])
 
 
 def bare(fen, color):
@@ -232,7 +262,7 @@ def main():
                 for m, info in ch:
                     cfen = info["fen"]
                     if bare(cfen, "w") and bare(cfen, "b"):
-                        lst.append((DRAW, None, False))
+                        lst.append((DRAW, None, False, False))
                         continue
                     if has_bia(fen) and not has_bia(cfen):
                         f = cfen.split()
@@ -240,12 +270,15 @@ def main():
                             h = int(f[3]) - int(f[4])  # R5.8: fields 4/5 = 128 / countPly
                         else:
                             h = horizon(info["count"], opp)
-                        lst.append((probed[cfen], h, True))
+                        lst.append((probed[cfen], h, True, False))
+                        continue
+                    if has_bia(fen) and (men(cfen) < men(fen) or piece_at(fen, m[:2]) in "Pp"):
+                        lst.append((probed[cfen], None, False, True))
                         continue
                     conv = None
                     if board_table and not has_bia(fen) and bare(cfen, opp):
                         conv = horizon(info["count"], opp)
-                    lst.append((probed[cfen], conv, False))
+                    lst.append((probed[cfen], conv, False, False))
                 exp = expected(lst, board_table)
             if exp != val:
                 bad_val += 1
