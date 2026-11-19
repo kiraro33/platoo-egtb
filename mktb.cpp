@@ -871,9 +871,10 @@ struct Gen {
             rotate();
             if (p == MAXD && changed)
             {
-                std::cerr << "mktb: WARNING " << t->sig.name() << " still changing at " << MAXD
-                          << " plies; longer results are stored as draws\n";
-                if (t->bia)
+                if (!t->bia)  // no count horizon exceeds 128 plies, so these are draws in play
+                    std::cerr << "mktb: note " << t->sig.name() << " has results beyond " << MAXD
+                              << " plies, stored as draws (longer than any count horizon)\n";
+                else
                 {  // a table with Bia has no count: a long win is still a win
                     std::cerr << "mktb: ERROR " << t->sig.name() << ": a DTZ beyond " << MAXD << " plies\n";
                     std::exit(4);
