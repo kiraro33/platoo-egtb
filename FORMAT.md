@@ -237,10 +237,10 @@ one byte (rule numbers refer to `makruk/docs/MAKRUK_RULES.md` in
 
 So the table answers both "who wins with best play" and "can it be done inside the count".
 
-Storing `d > 253` as a draw loses nothing. No count horizon is longer than 128 plies (board's honor:
-`128 - countPly`; pieces' honor: `2 * (L + 1 - next) + 1 <= 125` with `L <= 64`), and with no count
-running the prober uses `h = 127`, so a distance above 128 is a draw in every position the tables
-can be asked about. The analysis by levels is exact for every `d <= 253`, because a value depends
+Storing `d > 253` as a draw loses nothing. No count horizon is longer than 129 plies (board's honor:
+`128 - countPly`; pieces' honor: `2 * (L + 1 - next) + 1` with `L <= 64` and `next >= 1`, where 1
+only occurs in a position set up from a FEN), and with no count running the prober uses `h = 127`,
+so a distance above 129 is a draw in every position the tables can be asked about. The analysis by levels is exact for every `d <= 253`, because a value depends
 only on smaller values. Tables with Bia have no count; there the generator stops if a DTZ exceeds 253.
 A prober must apply the horizon of the actual position: Platoo does this in `src/tbprobe.cpp`.
 
