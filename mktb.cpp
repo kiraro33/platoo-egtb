@@ -540,6 +540,11 @@ static inline MC mc_of(u8 v) {  // a table byte for the side to move
 }
 static inline u8 byte_of(MC m) { return m.k == 'w' || m.k == 'l' ? u8(m.c) : DRAW; }
 static inline int wdl_of(MC m) { return m.k == 'w' ? 2 : m.k == 'l' ? 0 : m.k == 'o' ? 1 : -1; }
+// -clamp K (repack test): pawnless distances above K are stored and read as draws. It is
+// monotone in the result order, so it commutes with best() and the capture search.
+static int         g_clamp = 0;
+static inline u8   clampv(u8 v) { return g_clamp && v < INVALID && v > g_clamp ? DRAW : v; }
+static inline MC   clampmc(MC m) { return g_clamp && (m.k == 'w' || m.k == 'l') && m.c > g_clamp ? MC{'o', 0} : m; }
 // child byte (opponent to move) -> result of the move that leads there, one ply more
 static inline MC from_child(u8 cv) {
     if (cv == DRAW) return {'o', 0};
@@ -986,7 +991,7 @@ static u8 stored_byte(const Table& t, int which, u8 v, MC cap, u8 prev) {
         return prev == w || (c == w && prev < w) ? prev : u8(w);
     }
     const int sv = score(mc_of(v)), sp = score(mc_of(prev));
-    return sp == sv || (score(cap) == sv && sp < sv) ? prev : v;
+    return sp == sv || (score(clampmc(cap)) == sv && sp < sv) ? prev : v;
 }
 
 // Writes .mkts (and .mktr for tables with Bia) from t.v; read back and compared by the caller.
@@ -1143,7 +1148,7 @@ static u8 stored_at(Table* t, int which, int s, u64 idx) {
 // True value from the stored byte(s) of a used entry (FORMAT.md "how to read a value").
 // dtz: the .mktr byte, or -1 without one.
 static u8 resolve(const Table& t, MC cap, u8 stored, int dtz) {
-    if (!t.bia) return byte_of(best(cap, mc_of(stored)));
+    if (!t.bia) return clampv(byte_of(best(cap, mc_of(stored))));
     const int w = std::max(wdl_of(cap), int(stored));
     if (w == 1) return DRAW;
     if (dtz < 0) return w == 2 ? 1 : 2;
@@ -1486,6 +1491,8 @@ static void usage() {
                  "  mktb sample <SIG> <count> <seed> [-d dir]  random legal positions: fen|value|moves\n"
                  "  mktb compare <SIG...> -v1 <dir> [-d dir]  every position against a version 1 .mktbe\n"
                  "  mktb info <SIG...> [-d dir]   index size of a signature\n"
+                 "  mktb repack <SIG> -o <dir> [-d dir] [-clamp K] [-blog N] [-zl L]   size test of a\n"
+                 "      pawnless table: distances above K become draws; read back and checked\n"
                  "  probe/sample read the files per position (capture search for don't-care entries);\n"
                  "  Bia tables print the DTZ (or 1 / 2 without a .mktr)\n";
 }
@@ -1494,7 +1501,7 @@ int main(int argc, char** argv) {
     init_attacks();
     init_index();
     std::vector<std::string> args;
-    std::string              v1dir;
+    std::string              v1dir, outdir;
     for (int i = 1; i < argc; ++i)
     {
         std::string a = argv[i];
@@ -1503,6 +1510,8 @@ int main(int argc, char** argv) {
         else if (a == "-v1" && i + 1 < argc) v1dir = argv[++i];
         else if (a == "-blog" && i + 1 < argc) g_pack_log = std::clamp(atoi(argv[++i]), 10, 24);
         else if (a == "-zl" && i + 1 < argc) g_pack_level = std::clamp(atoi(argv[++i]), 1, 22);
+        else if (a == "-clamp" && i + 1 < argc) g_clamp = std::clamp(atoi(argv[++i]), 0, MAXD);
+        else if (a == "-o" && i + 1 < argc) outdir = argv[++i];
         else args.push_back(a);
     }
     if (args.empty()) return usage(), 1;
@@ -1530,6 +1539,57 @@ int main(int argc, char** argv) {
                           << "\n";
             }
         }
+        return 0;
+    }
+    if (args[0] == "repack" && args.size() == 2 && !outdir.empty())
+    {
+        // size test: read <SIG> from -d, write it to -o with -clamp / -blog / -zl, read it back
+        Sig s;
+        if (!parse_sig(args[1], s) || !s.canonical() || s.has_bia()) return usage(), 1;
+        g_nogen = true;
+        auto   secs = [](auto a, auto b) { return std::chrono::duration<double>(b - a).count(); };
+        const int clamp = g_clamp;
+        g_clamp         = 0;  // load the unclamped values (and the sub-tables)
+        auto   t0       = std::chrono::steady_clock::now();
+        Table* t        = get_table(s);  // true values; the capture search opens the sub-tables
+        auto   t1       = std::chrono::steady_clock::now();
+        g_clamp         = clamp;
+        std::array<u64, 256> hist{};
+        for (int stm : {0, 1})
+            for (u8& v : t->v[stm]) ++hist[v], v = clampv(v);
+        g_dir = outdir;
+        write_file(*t, 0);
+        auto  t2 = std::chrono::steady_clock::now();
+        Table back(s);
+        if (!load_table(back) || back.v[0] != t->v[0] || back.v[1] != t->v[1])
+        {
+            std::cerr << "mktb: ERROR " << s.name() << ": the repacked file does not read back\n";
+            return 5;
+        }
+        auto t3 = std::chrono::steady_clock::now();
+        // probe cost: decode 20000 random blocks on one thread
+        Table bench(s);
+        open_packed(bench, 0);
+        const u64       bs = 1ULL << g_pack_log, nb = (bench.size + bs - 1) / bs;
+        std::vector<u8> buf(bs);
+        ZSTD_DCtx*      dc = ZSTD_createDCtx();
+        std::mt19937_64 rng(1);
+        auto            t4 = std::chrono::steady_clock::now();
+        for (int k = 0; k < 20000; ++k)
+        {
+            const u64 b = rng() % nb;
+            unpack_block(bench.pk[0], int(k & 1), b, std::min(bs, bench.size - b * bs), buf.data(), dc);
+        }
+        const double us_per_block = secs(t4, std::chrono::steady_clock::now()) * 1e6 / 20000;
+        ZSTD_freeDCtx(dc);
+        u64 over = 0;
+        for (int d = g_clamp + 1; g_clamp && d <= MAXD; ++d) over += hist[d];
+        std::cout << "{\"table\": \"" << s.name() << "\", \"clamp\": " << g_clamp << ", \"blog\": " << g_pack_log
+                  << ", \"zl\": " << g_pack_level << ", \"clamped_entries\": " << over
+                  << ", \"mkts_bytes\": " << file_size(file_path(s, 0)) << ", \"load_seconds\": " << secs(t0, t1)
+                  << ", \"pack_seconds\": " << secs(t1, t2) << ", \"verify_seconds\": " << secs(t2, t3)
+                  << ", \"us_per_block\": " << us_per_block << "}"
+                  << std::endl;
         return 0;
     }
     if (args[0] == "list" && args.size() >= 2)
