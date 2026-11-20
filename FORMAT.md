@@ -70,7 +70,8 @@ Examples: `KRRvKM` 462 x C(62,2) x C(60,1) = 52,417,520 entries; `KSNMvKR` 1,806
 
 ```
 char[8]  magic      "MKTB2S\0\0" (.mkts) or "MKTB2R\0\0" (.mktr)
-u8       kind       0 pieces' honor, 1 board's honor, 2 Bia WDL (.mkts), 3 Bia DTZ (.mktr)
+u8       kind       0 pieces' honor, 1 board's honor, 2 Bia WDL (.mkts), 3 Bia DTZ (.mktr),
+                    4 Bia DTZ with two bytes per entry (.mktr, only when a DTZ exceeds 253)
 u8       sides      bit 0: White to move stored, bit 1: Black to move stored
 u8       symmetry   0 left-right only, 1 all 8
 u8       pieces     number of pieces, Khuns included
@@ -100,6 +101,10 @@ winner zeroes as soon as possible, the loser as late as possible. A zeroing move
 that loses counts 2. Draws hold any value (read the `.mkts` first). The root plays the winning move with
 the smallest `d`: every zeroing move is irreversible and between two of them `d` falls by one each ply, so
 the win is reached. The `d` is not a distance to mate.
+
+**`.mktr` (kind 4):** the same `d`, two bytes per entry (little-endian, `65535` = draw; a block decodes
+to `2 * block` bytes). The generator writes kind 4 only for a table where some `d` exceeds 253 (no count
+runs while a Bia is on the board, so such a long win is still a win); every other table keeps kind 3.
 
 ### Don't care, and how to read a value
 
@@ -241,7 +246,8 @@ Storing `d > 253` as a draw loses nothing. No count horizon is longer than 129 p
 `128 - countPly`; pieces' honor: `2 * (L + 1 - next) + 1` with `L <= 64` and `next >= 1`, where 1
 only occurs in a position set up from a FEN), and with no count running the prober uses `h = 127`,
 so a distance above 129 is a draw in every position the tables can be asked about. The analysis by levels is exact for every `d <= 253`, because a value depends
-only on smaller values. Tables with Bia have no count; there the generator stops if a DTZ exceeds 253.
+only on smaller values. Tables with Bia have no count; there the generator works with 16-bit values
+(DTZ up to 65533) and writes a `.mktr` of kind 4 when a DTZ exceeds 253.
 A prober must apply the horizon of the actual position: Platoo does this in `src/tbprobe.cpp`.
 
 ## Checking a file

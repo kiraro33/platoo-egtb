@@ -4,10 +4,11 @@
 // (rule numbers R..: makruk/docs/MAKRUK_RULES.md in platoo-engine). File format
 // and index: FORMAT.md, version 2 (.mkts / .mktr).
 //
-// Value of a position (side to move), one byte in memory:
+// Value of a position (side to move), 16 bits in the code; in memory one byte per entry
+// for pawnless tables (255 = DRAW, 254 = INVALID), two for tables with Bia:
 //   even d  : the side to move loses, d = distance in plies
 //   odd d   : the side to move wins,  d = distance in plies
-//   DRAW    : no forced result (or beyond MAXD)
+//   DRAW    : no forced result (pawnless: or beyond MAXD = 253)
 //   INVALID : unused index (overlap, not canonical, side not to move in check)
 //
 // Pieces' honor table (exactly one side has only its Khun): d = plain DTM.
@@ -50,15 +51,21 @@
 #include <zstd.h>
 
 using u8  = uint8_t;
+using u16 = uint16_t;
 using u64 = uint64_t;
+using val = uint16_t;  // a position value
 
 enum Color { WHITE, BLACK };
 enum PT { KHUN, RUA, KHON, MA, MET, BIA, NPT };
 static const char PCH[] = "KRSNMP";
 
-constexpr u8 DRAW    = 255;
-constexpr u8 INVALID = 254;
-constexpr int MAXD   = 253;
+constexpr val DRAW     = 0xFFFF;
+constexpr val INVALID  = 0xFFFE;
+constexpr int MAXD     = 253;     // pawnless tables (one byte), and every one-byte file
+constexpr int MAXD_BIA = 0xFFFD;  // tables with Bia: no count, a DTZ can exceed 253 plies
+// a one-byte entry (memory or file) <-> value
+static inline val narrow_get(uint8_t b) { return b == 255 ? DRAW : b == 254 ? INVALID : b; }
+static inline uint8_t narrow_put(val v) { return v == DRAW ? 255 : v == INVALID ? 254 : uint8_t(v); }
 
 constexpr int MAXSLOTS = 6;
 
@@ -244,13 +251,32 @@ struct Table {
         bool bia;
         u64  radix;
     } g[MAXG];
-    int             ng = 0;
-    std::vector<u8> v[2];
+    int              ng = 0;
+    std::vector<u8>  v8[2];   // values of a pawnless table (one byte each)
+    std::vector<u16> v16[2];  // values of a table with Bia
+
+    bool loaded(int s) const { return bia ? !v16[s].empty() : !v8[s].empty(); }
+    int  maxd() const { return bia ? MAXD_BIA : MAXD; }
+    val  get(int s, u64 i) const {
+        if (bia) return std::atomic_ref<u16>(const_cast<u16&>(v16[s][i])).load(std::memory_order_relaxed);
+        return narrow_get(std::atomic_ref<u8>(const_cast<u8&>(v8[s][i])).load(std::memory_order_relaxed));
+    }
+    void set(int s, u64 i, val x) {
+        if (bia) std::atomic_ref<u16>(v16[s][i]).store(x, std::memory_order_relaxed);
+        else std::atomic_ref<u8>(v8[s][i]).store(narrow_put(x), std::memory_order_relaxed);
+    }
+    void init(int s, val x) {
+        if (bia) v16[s].assign(size, x);
+        else v8[s].assign(size, narrow_put(x));
+    }
+    bool same_values(const Table& o) const {
+        return v8[0] == o.v8[0] && v8[1] == o.v8[1] && v16[0] == o.v16[0] && v16[1] == o.v16[1];
+    }
 
     // packed files opened for lazy probing (mktb probe / sample): whole file in memory
     struct Packed {
         std::vector<u8>  data;
-        int              lg = 0;
+        int              lg = 0, w = 1;  // w: bytes per entry
         const u64*       off[2] = {nullptr, nullptr};
         const u8*        blk[2] = {nullptr, nullptr};
         bool             ok     = false;
@@ -411,11 +437,6 @@ static std::mutex                                   g_mtx;
 
 static Table* get_table(const Sig& s);
 
-static inline u8 ld(const u8& x) {
-    return std::atomic_ref<u8>(const_cast<u8&>(x)).load(std::memory_order_relaxed);
-}
-static inline void st(u8& x, u8 val) { std::atomic_ref<u8>(x).store(val, std::memory_order_relaxed); }
-
 // A looked-up position in a (possibly flipped) table.
 struct Probe {
     Table* t;
@@ -427,17 +448,17 @@ static Probe probe_for(const Sig& s) {
     return {get_table(s.flipped()), true};
 }
 
-static u8 resolve_packed(Table* t, const int* sq, int stm);
+static val resolve_packed(Table* t, const int* sq, int stm);
 
 // True value of a position of table t (squares in t's slot layout)
-static inline u8 table_value(Table* t, const int* sq, int stm) {
-    if (!t->v[stm].empty()) return ld(t->v[stm][t->encode(sq)]);
+static inline val table_value(Table* t, const int* sq, int stm) {
+    if (t->loaded(stm)) return t->get(stm, t->encode(sq));
     return resolve_packed(t, sq, stm);
 }
 
 // Value of a position given by slot squares in the layout of signature `s`
 // (slots: WK, BK, white pieces..., black pieces... in sorted order).
-static u8 lookup(const Probe& pr, const Sig& s, const int* sq, int stm) {
+static val lookup(const Probe& pr, const Sig& s, const int* sq, int stm) {
     if (!pr.flip) return table_value(pr.t, sq, stm);
     int fsq[MAXSLOTS], k = 2;
     fsq[0] = sq[1] ^ 56, fsq[1] = sq[0] ^ 56;
@@ -535,21 +556,22 @@ static inline int score(MC m) {
     return m.k == 'w' ? 1000 - m.c : m.k == 'l' ? -1000 + m.c : m.k == 'o' ? 0 : INT_MIN;
 }
 static inline MC best(MC a, MC b) { return score(a) >= score(b) ? a : b; }
-static inline MC mc_of(u8 v) {  // a table byte for the side to move
+static inline MC mc_of(val v) {  // a table byte for the side to move
     return v == DRAW ? MC{'o', 0} : (v & 1) ? MC{'w', v} : MC{'l', v};
 }
-static inline u8 byte_of(MC m) { return m.k == 'w' || m.k == 'l' ? u8(m.c) : DRAW; }
+static inline val byte_of(MC m) { return m.k == 'w' || m.k == 'l' ? val(m.c) : DRAW; }
 static inline int wdl_of(MC m) { return m.k == 'w' ? 2 : m.k == 'l' ? 0 : m.k == 'o' ? 1 : -1; }
 // -clamp K (repack test): pawnless distances above K are stored and read as draws. It is
 // monotone in the result order, so it commutes with best() and the capture search.
 static int         g_clamp = 0;
-static inline u8   clampv(u8 v) { return g_clamp && v < INVALID && v > g_clamp ? DRAW : v; }
+static inline val  clampv(val v) { return g_clamp && v < INVALID && v > g_clamp ? DRAW : v; }
 static inline MC   clampmc(MC m) { return g_clamp && (m.k == 'w' || m.k == 'l') && m.c > g_clamp ? MC{'o', 0} : m; }
-// child byte (opponent to move) -> result of the move that leads there, one ply more
-static inline MC from_child(u8 cv) {
+// child value (opponent to move) -> result of the move that leads there, one ply more
+// (maxd: the limit of the parent table)
+static inline MC from_child(val cv, int maxd) {
     if (cv == DRAW) return {'o', 0};
     if (!(cv & 1)) return {'w', cv + 1};
-    return cv + 1 > MAXD ? MC{'o', 0} : MC{'l', cv + 1};
+    return cv + 1 > maxd ? MC{'o', 0} : MC{'l', cv + 1};
 }
 
 // Where a move leads, per (captured slot, promoting slot).
@@ -569,7 +591,7 @@ struct Gen {
     Table*                 t;
     std::vector<ChildInfo> child;  // index (cap + 1) * (n + 1) + promo + 1
     // Tables with Bia: pass A (wdlA null) or pass B (WDL of pass A for zeroing moves in this table)
-    const std::vector<u8>* wdlA = nullptr;  // array of 2 (side to move)
+    const std::vector<u16>* wdlA = nullptr;  // array of 2 (side to move)
 
     ChildInfo&       ci(int cap, int promo) { return child[(cap + 1) * (t->n + 1) + promo + 1]; }
     const ChildInfo& ci(int cap, int promo) const { return child[(cap + 1) * (t->n + 1) + promo + 1]; }
@@ -625,18 +647,18 @@ struct Gen {
         if (cap < 0 && !promo)
         {
             const u64 cidx = t->encode(nsq);
-            const u8  cv   = ld(t->v[stm ^ 1][cidx]);
-            if (!t->bia || t->type[i] != BIA) return from_child(cv);
+            const val cv   = t->get(stm ^ 1, cidx);
+            if (!t->bia || t->type[i] != BIA) return from_child(cv, t->maxd());
             // a Bia move inside this table: zeroing, only its result counts (pass A: an
             // undecided child is open; pass B: the result of pass A)
-            const u8 wv = wdlA ? wdlA[stm ^ 1][cidx] : cv;
+            const val wv = wdlA ? wdlA[stm ^ 1][cidx] : cv;
             return wv == DRAW ? MC{'o', 0} : (wv & 1) ? MC{'l', 2} : MC{'w', 1};
         }
         const ChildInfo& c = ci(cap, promo ? i : -1);
         if (c.kind == KVK) return {'o', 0};
         int csq[MAXSLOTS];
         for (int k = 0; k < c.n; ++k) csq[k] = nsq[c.perm[k]];
-        const u8 cv = lookup(c.pr, c.sig, csq, stm ^ 1);
+        const val cv = lookup(c.pr, c.sig, csq, stm ^ 1);
         if (cv == 0) return {'w', 1};  // mate always wins (R3.1)
         switch (c.kind)
         {
@@ -661,7 +683,7 @@ struct Gen {
         default :  // NORMAL
             if (t->bia)  // zeroing move into another table with Bia: its result only
                 return cv == DRAW ? MC{'o', 0} : (cv & 1) ? MC{'l', 2} : MC{'w', 1};
-            return from_child(cv);
+            return from_child(cv, t->maxd());
         }
     }
 
@@ -760,28 +782,30 @@ struct Gen {
     void run_retro(bool markInvalid) {
         if (markInvalid)
         {
-            t->v[0].assign(t->size, DRAW);
-            t->v[1].assign(t->size, DRAW);
+            t->init(0, DRAW);
+            t->init(1, DRAW);
             parallel([&](int stm, u64 idx) {
                 int sq[MAXSLOTS];
-                if (!t->decode(idx, sq) || !valid(t, sq, stm)) st(t->v[stm][idx], INVALID);
+                if (!t->decode(idx, sq) || !valid(t, sq, stm)) t->set(stm, idx, INVALID);
             });
         }
         parallel([&](int stm, u64 idx) {
-            if (ld(t->v[stm][idx]) != DRAW) return;
+            if (t->get(stm, idx) != DRAW) return;
             int  sq[MAXSLOTS], w, l;
             bool open, chk;
             t->decode(idx, sq);
-            if (!eval(sq, stm, w, l, open, chk) && chk) st(t->v[stm][idx], 0);
+            if (!eval(sq, stm, w, l, open, chk) && chk) t->set(stm, idx, 0);
         });
         const u64                     words = (t->size + 63) / 64;
         std::vector<u64>              cand[2], done[2], next[2];
-        std::vector<std::vector<u64>> sched(MAXD + 2);  // (stm << 63) | idx
+        const int                     maxd = t->maxd();
+        std::vector<std::vector<u64>> sched(maxd + 2);  // (stm << 63) | idx
+        u64                           npend = 0;        // entries in sched
         std::mutex                    smx;
         for (int s : {0, 1}) cand[s].assign(words, 0), done[s].assign(words, 0), next[s].assign(words, 0);
 
         auto decide = [&](int stm, u64 idx, int p, std::vector<u64>& later, u64& changed) {
-            if (ld(t->v[stm][idx]) != DRAW) return;
+            if (t->get(stm, idx) != DRAW) return;
             int  sq[MAXSLOTS], w, l;
             bool open, chk;
             t->decode(idx, sq);
@@ -791,22 +815,23 @@ struct Gen {
             if (w)
             {
                 if (w <= p) val = w;
-                else if (w <= MAXD) later.push_back(u64(w)), later.push_back(key);
+                else if (w <= maxd) later.push_back(u64(w)), later.push_back(key);
             }
             else if (!open)
             {
                 if (l <= p) val = l;
-                else if (l <= MAXD) later.push_back(u64(l)), later.push_back(key);
+                else if (l <= maxd) later.push_back(u64(l)), later.push_back(key);
             }
             if (val)
             {
-                st(t->v[stm][idx], u8(val)), ++changed;
+                t->set(stm, idx, ::val(val)), ++changed;
                 std::atomic_ref<u64>(next[stm][idx >> 6]).fetch_or(1ULL << (idx & 63), std::memory_order_relaxed);
             }
         };
         auto flush = [&](std::vector<u64>& later) {
             std::lock_guard<std::mutex> lk(smx);
             for (size_t k = 0; k < later.size(); k += 2) sched[later[k]].push_back(later[k + 1]);
+            npend += later.size() / 2;
             later.clear();
         };
         auto run_threads = [&](u64 total, auto body) {
@@ -841,11 +866,9 @@ struct Gen {
             decide(stm, stm ? x - t->size : x, 1, later, ch);
         });
         rotate();
-        for (int p = 2; p <= MAXD; ++p)
+        for (int p = 2; p <= maxd; ++p)
         {
-            bool pending = false;
-            for (int k = p; k <= MAXD; ++k) pending |= !sched[k].empty();
-            if (!changed && !pending) break;
+            if (!changed && !npend) break;
             // candidates: predecessors of the positions decided at p - 1, plus due ones
             std::fill(cand[0].begin(), cand[0].end(), 0);
             std::fill(cand[1].begin(), cand[1].end(), 0);
@@ -865,6 +888,7 @@ struct Gen {
                 });
             for (u64 key : sched[p])
                 cand[key >> 63][(key & ~(1ULL << 63)) >> 6] |= 1ULL << (key & 63);
+            npend -= sched[p].size();
             sched[p].clear();
             sched[p].shrink_to_fit();
             changed = run_threads(2 * words, [&](u64 x, std::vector<u64>& later, u64& ch) {
@@ -874,14 +898,14 @@ struct Gen {
                     decide(stm, wi * 64 + __builtin_ctzll(b), p, later, ch);
             });
             rotate();
-            if (p == MAXD && changed)
+            if (p == maxd && changed)
             {
                 if (!t->bia)  // no count horizon exceeds 128 plies, so these are draws in play
                     std::cerr << "mktb: note " << t->sig.name() << " has results beyond " << MAXD
                               << " plies, stored as draws (longer than any count horizon)\n";
                 else
                 {  // a table with Bia has no count: a long win is still a win
-                    std::cerr << "mktb: ERROR " << t->sig.name() << ": a DTZ beyond " << MAXD << " plies\n";
+                    std::cerr << "mktb: ERROR " << t->sig.name() << ": a DTZ beyond " << maxd << " plies\n";
                     std::exit(4);
                 }
             }
@@ -896,18 +920,18 @@ struct Gen {
             return;
         }
         run_retro(true);  // pass A
-        std::vector<u8> A[2] = {std::move(t->v[0]), std::move(t->v[1])};
-        t->v[0].assign(t->size, DRAW);
-        t->v[1].assign(t->size, DRAW);
+        std::vector<u16> A[2] = {std::move(t->v16[0]), std::move(t->v16[1])};
+        t->init(0, DRAW);
+        t->init(1, DRAW);
         parallel([&](int stm, u64 idx) {
-            if (A[stm][idx] == INVALID) t->v[stm][idx] = INVALID;
+            if (A[stm][idx] == INVALID) t->v16[stm][idx] = INVALID;
         });
         wdlA = A;
         run_retro(false);  // pass B
         wdlA = nullptr;
         std::atomic<u64> bad{0};
         parallel([&](int stm, u64 idx) {
-            const u8 a = A[stm][idx], b = t->v[stm][idx];
+            const val a = A[stm][idx], b = t->v16[stm][idx];
             if (a == INVALID) return;
             if ((a == DRAW) != (b == DRAW) || (a != DRAW && (a & 1) != (b & 1))) bad.fetch_add(1);
         });
@@ -952,7 +976,7 @@ static std::string fen_of_slots(const Table* t, const int* sq, int stm) {
 
 static const char MAGIC_S[8] = {'M', 'K', 'T', 'B', '2', 'S', 0, 0};
 static const char MAGIC_R[8] = {'M', 'K', 'T', 'B', '2', 'R', 0, 0};
-enum FileKind { K_PIECES, K_BOARD, K_WDL, K_DTZ };
+enum FileKind { K_PIECES, K_BOARD, K_WDL, K_DTZ, K_DTZ16 };  // K_DTZ16: two bytes per entry
 static int g_pack_log = 15, g_pack_level = 19;
 
 static std::string file_path(const Sig& s, int which) {
@@ -979,16 +1003,16 @@ static Gen&                                         gen_for(Table* t) {
     return *slot;
 }
 
-// The byte written for an entry. prev: the byte written before it. For unused entries
-// any byte is allowed; for used ones best(capval, written) must give the true value.
-static u8 stored_byte(const Table& t, int which, u8 v, MC cap, u8 prev) {
+// The value written for an entry. prev: the one written before it. For unused entries
+// any value is allowed; for used ones best(capval, written) must give the true value.
+static val stored_byte(const Table& t, int which, val v, MC cap, val prev) {
     if (v == INVALID) return prev;
     if (which)  // DTZ: draws are read from the WDL file
         return v == DRAW ? prev : v;
     if (t.bia)
     {
         const int w = wdl_of(mc_of(v)), c = wdl_of(cap);
-        return prev == w || (c == w && prev < w) ? prev : u8(w);
+        return prev == w || (c == w && prev < w) ? prev : val(w);
     }
     const int sv = score(mc_of(v)), sp = score(mc_of(prev));
     return sp == sv || (score(clampmc(cap)) == sv && sp < sv) ? prev : v;
@@ -1000,9 +1024,17 @@ static void write_file(Table& t, int which) {
     std::string   path = file_path(t.sig, which), tmp = path + ".tmp";
     std::ofstream f(tmp, std::ios::binary);
     const u64     bs = 1ULL << g_pack_log, nb = (t.size + bs - 1) / bs;
+    // a DTZ file takes two bytes per entry only if a DTZ exceeds MAXD (FORMAT.md)
+    std::atomic<bool> wide{false};
+    if (which)
+        g.parallel([&](int s, u64 idx) {
+            const val x = t.v16[s][idx];
+            if (x > MAXD && x < INVALID) wide.store(true, std::memory_order_relaxed);
+        });
+    const int     w = wide ? 2 : 1;
     char          hdr[24] = {};
     memcpy(hdr, which ? MAGIC_R : MAGIC_S, 8);
-    hdr[8]  = char(file_kind(t, which));
+    hdr[8]  = char(w == 2 ? K_DTZ16 : file_kind(t, which));
     hdr[9]  = 3;  // both sides
     hdr[10] = char(t.sym8);
     hdr[11] = char(t.n);
@@ -1028,15 +1060,15 @@ static void write_file(Table& t, int which) {
             for (int k = 0; k < g_threads; ++k)
                 th.emplace_back([&] {
                     ZSTD_CCtx*      cc = ZSTD_createCCtx();
-                    std::vector<u8> raw(bs);
+                    std::vector<u8> raw(bs * w);
                     for (u64 b; (b = nx++) < b1;)
                     {
                         const u64 len  = std::min(bs, t.size - b * bs);
-                        u8        prev = which || !t.bia ? DRAW : 1;
+                        val       prev = which || !t.bia ? DRAW : 1;
                         for (u64 j = 0; j < len; ++j)
                         {
                             const u64 idx = b * bs + j;
-                            const u8  v   = t.v[s][idx];
+                            const val v   = t.get(s, idx);
                             MC        cap{'n', 0};
                             if (v != INVALID && !which)
                             {
@@ -1044,11 +1076,13 @@ static void write_file(Table& t, int which) {
                                 t.decode(idx, sq);
                                 cap = g.capval(sq, s);
                             }
-                            raw[j] = prev = stored_byte(t, which, v, cap, prev);
+                            prev = stored_byte(t, which, v, cap, prev);
+                            if (w == 2) raw[2 * j] = u8(prev), raw[2 * j + 1] = u8(prev >> 8);
+                            else raw[j] = narrow_put(prev);
                         }
                         auto& o = out[b - b0];
-                        o.resize(ZSTD_compressBound(len));
-                        size_t r = ZSTD_compressCCtx(cc, o.data(), o.size(), raw.data(), len, g_pack_level);
+                        o.resize(ZSTD_compressBound(len * w));
+                        size_t r = ZSTD_compressCCtx(cc, o.data(), o.size(), raw.data(), len * w, g_pack_level);
                         if (ZSTD_isError(r)) ok = false;
                         else o.resize(r);
                     }
@@ -1091,7 +1125,8 @@ static bool open_packed(Table& t, int which) {
     u64       sz;
     memcpy(&lg, b + 12, 4);
     memcpy(&sz, b + 16, 8);
-    if (memcmp(b, which ? MAGIC_R : MAGIC_S, 8) || b[8] != file_kind(t, which) || b[9] != 3
+    P.w = which && b[8] == K_DTZ16 ? 2 : 1;
+    if (memcmp(b, which ? MAGIC_R : MAGIC_S, 8) || (b[8] != file_kind(t, which) && P.w == 1) || b[9] != 3
         || b[10] != t.sym8 || b[11] != t.n || sz != t.size || lg < 10 || lg > 24)
         return false;
     P.lg   = int(lg);
@@ -1112,13 +1147,15 @@ static bool open_packed(Table& t, int which) {
     return P.ok = true;
 }
 
+// len: entries; out holds len * P.w bytes
 static bool unpack_block(const Table::Packed& P, int s, u64 b, u64 len, u8* out, ZSTD_DCtx* dc) {
-    size_t r = ZSTD_decompressDCtx(dc, out, len, P.blk[s] + P.off[s][b], P.off[s][b + 1] - P.off[s][b]);
-    return !ZSTD_isError(r) && r == len;
+    size_t r = ZSTD_decompressDCtx(dc, out, len * P.w, P.blk[s] + P.off[s][b], P.off[s][b + 1] - P.off[s][b]);
+    return !ZSTD_isError(r) && r == len * P.w;
 }
 
-// One stored byte from a packed file (per-thread cache of decoded blocks)
-static u8 stored_at(Table* t, int which, int s, u64 idx) {
+// One stored entry of a packed file as a value (per-thread cache of decoded blocks)
+static val unit_at(const u8* p, int w, u64 j) { return w == 2 ? val(p[2 * j] | p[2 * j + 1] << 8) : narrow_get(p[j]); }
+static val stored_at(Table* t, int which, int s, u64 idx) {
     struct Cache {
         ZSTD_DCtx*      dc = ZSTD_createDCtx();
         const void*     key[64] = {};
@@ -1134,7 +1171,7 @@ static u8 stored_at(Table* t, int which, int s, u64 idx) {
     if (C.key[k] != key || C.blk[k] != b)
     {
         const u64 bs = 1ULL << P.lg, len = std::min(bs, t->size - b * bs);
-        C.buf[k].resize(bs);
+        C.buf[k].resize(bs * P.w);
         if (!unpack_block(P, s, b, len, C.buf[k].data(), C.dc))
         {
             std::cerr << "mktb: corrupt block in " << file_path(t->sig, which) << "\n";
@@ -1142,21 +1179,21 @@ static u8 stored_at(Table* t, int which, int s, u64 idx) {
         }
         C.key[k] = key, C.blk[k] = b;
     }
-    return C.buf[k][idx & ((1ULL << P.lg) - 1)];
+    return unit_at(C.buf[k].data(), P.w, idx & ((1ULL << P.lg) - 1));
 }
 
 // True value from the stored byte(s) of a used entry (FORMAT.md "how to read a value").
-// dtz: the .mktr byte, or -1 without one.
-static u8 resolve(const Table& t, MC cap, u8 stored, int dtz) {
+// dtz: the .mktr entry, or -1 without one.
+static val resolve(const Table& t, MC cap, val stored, int dtz) {
     if (!t.bia) return clampv(byte_of(best(cap, mc_of(stored))));
     const int w = std::max(wdl_of(cap), int(stored));
     if (w == 1) return DRAW;
     if (dtz < 0) return w == 2 ? 1 : 2;
     if ((dtz & 1) != (w == 2) || dtz == DRAW) return INVALID;  // corrupt: caught by the checks
-    return u8(dtz);
+    return val(dtz);
 }
 
-static u8 resolve_packed(Table* t, const int* sq, int stm) {
+static val resolve_packed(Table* t, const int* sq, int stm) {
     const u64 idx = t->encode(sq);
     MC        cap = gen_for(t).capval(sq, stm);
     return resolve(*t, cap, stored_at(t, 0, stm, idx), t->pk[1].ok ? stored_at(t, 1, stm, idx) : -1);
@@ -1166,12 +1203,14 @@ static u8 resolve_packed(Table* t, const int* sq, int stm) {
 static bool load_table(Table& t) {
     Table tmp(t.sig);
     if (!open_packed(tmp, 0) || (t.bia && !open_packed(tmp, 1))) return false;
+    // stored entries: pawnless in place in t.v8, else WDL in S, DTZ in R (resolved into t.v16)
+    std::vector<u8> S[2], R[2];
     for (int which = 0; which < (t.bia ? 2 : 1); ++which)
         for (int s : {0, 1})
         {
-            std::vector<u8>& dst = which ? tmp.v[s] : t.v[s];
-            dst.resize(t.size);
-            const auto&       P  = tmp.pk[which];
+            const auto&      P   = tmp.pk[which];
+            std::vector<u8>& dst = which ? R[s] : t.bia ? S[s] : t.v8[s];
+            dst.resize(t.size * P.w);
             const u64         bs = 1ULL << P.lg, nb = (t.size + bs - 1) / bs;
             std::atomic<u64>  nx{0};
             std::atomic<bool> ok{true};
@@ -1180,26 +1219,29 @@ static bool load_table(Table& t) {
                 th.emplace_back([&] {
                     ZSTD_DCtx* dc = ZSTD_createDCtx();
                     for (u64 b; (b = nx++) < nb;)
-                        if (!unpack_block(P, s, b, std::min(bs, t.size - b * bs), dst.data() + b * bs, dc))
+                        if (!unpack_block(P, s, b, std::min(bs, t.size - b * bs), dst.data() + b * bs * P.w, dc))
                             ok = false;
                     ZSTD_freeDCtx(dc);
                 });
             for (auto& x : th) x.join();
             if (!ok) return false;
         }
+    const int rw = tmp.pk[1].w;
     tmp.pk[0] = {}, tmp.pk[1] = {};
+    if (t.bia) t.init(0, DRAW), t.init(1, DRAW);
     Gen&             g = gen_for(&t);
     std::atomic<u64> bad{0};
     g.parallel([&](int stm, u64 idx) {
         int sq[MAXSLOTS];
         if (!t.decode(idx, sq) || !valid(&t, sq, stm))
         {
-            t.v[stm][idx] = INVALID;
+            t.set(stm, idx, INVALID);
             return;
         }
-        u8 r = resolve(t, g.capval(sq, stm), t.v[stm][idx], t.bia ? tmp.v[stm][idx] : -1);
+        const val stored = t.bia ? val(S[stm][idx]) : narrow_get(t.v8[stm][idx]);
+        val r = resolve(t, g.capval(sq, stm), stored, t.bia ? int(unit_at(R[stm].data(), rw, idx)) : -1);
         if (r == INVALID) bad.fetch_add(1, std::memory_order_relaxed);
-        t.v[stm][idx] = r;
+        t.set(stm, idx, r);
     });
     if (bad)
         std::cerr << "mktb: " << t.sig.name() << ": " << bad << " entries with a DTZ that contradicts the WDL\n";
@@ -1282,7 +1324,7 @@ static int compare_v1(const Sig& s, const std::string& v1dir) {
                 {
                     const int stm = x >= a.size;
                     const u64 i1  = stm ? x - a.size : x;
-                    const u8  v1  = a.v[stm][i1];
+                    const val v1  = narrow_get(a.v[stm][i1]);
                     if (v1 == INVALID) continue;
                     nv1.fetch_add(1, std::memory_order_relaxed);
                     int sq[MAXSLOTS];
@@ -1290,7 +1332,7 @@ static int compare_v1(const Sig& s, const std::string& v1dir) {
                     for (int i = n - 1; i >= 1; --i) sq[i] = int(r & 63), r >>= 6;
                     sq[0]         = int(r / 4) * 8 + int(r % 4);
                     const u64 i2  = t->encode(sq);
-                    const u8  v2  = i2 == NOIDX ? INVALID : t->v[stm][i2];
+                    const val v2  = i2 == NOIDX ? INVALID : t->get(stm, i2);
                     const bool ok = t->bia ? (v1 == DRAW) == (v2 == DRAW) && v2 != INVALID
                                                && (v1 == DRAW || (v1 & 1) == (v2 & 1))
                                            : v1 == v2;
@@ -1306,7 +1348,7 @@ static int compare_v1(const Sig& s, const std::string& v1dir) {
     u64 unhit = 0, used = 0;
     for (int c : {0, 1})
         for (u64 i = 0; i < t->size; ++i)
-            if (t->v[c][i] != INVALID)
+            if (t->get(c, i) != INVALID)
             {
                 ++used;
                 if (!(hit[c][i >> 6] >> (i & 63) & 1)) ++unhit;
@@ -1327,7 +1369,7 @@ static void summary(const Table* t, double secs, const std::string& extra) {
     for (int s : {0, 1})
         for (u64 i = 0; i < t->size; ++i)
         {
-            u8 x = t->v[s][i];
+            val x = t->get(s, i);
             if (x == INVALID) continue;
             if (x == DRAW) ++draw[s];
             else if (x & 1)
@@ -1393,7 +1435,7 @@ static Table* get_table(const Sig& s) {
         for (int which = 0; which < (t->bia ? 2 : 1); ++which) write_file(*t, which);
         auto  t2 = std::chrono::steady_clock::now();
         Table back(s);
-        if (!load_table(back) || back.v[0] != t->v[0] || back.v[1] != t->v[1])
+        if (!load_table(back) || !back.same_values(*t))
         {
             std::cerr << "mktb: ERROR " << name << ": the written files do not read back to the table\n";
             for (int which : {0, 1}) std::rename(file_path(s, which).c_str(), (file_path(s, which) + ".bad").c_str());
@@ -1458,14 +1500,14 @@ static bool parse_fen(const std::string& fen, FenPos& fp) {
     return true;
 }
 
-static u8 probe_fen(const FenPos& fp) {
+static val probe_fen(const FenPos& fp) {
     if (fp.sig.bare(WHITE) && fp.sig.bare(BLACK)) return DRAW;
     Table lay(fp.sig);
     if (!valid(&lay, fp.sq, fp.stm)) return INVALID;
     return lookup(probe_for(fp.sig), fp.sig, fp.sq, fp.stm);
 }
 
-static std::string describe(u8 v) {
+static std::string describe(val v) {
     if (v == DRAW) return "draw";
     if (v == INVALID) return "invalid";
     return std::string(v & 1 ? "win " : "loss ") + std::to_string(v);
@@ -1556,12 +1598,12 @@ int main(int argc, char** argv) {
         g_clamp         = clamp;
         std::array<u64, 256> hist{};
         for (int stm : {0, 1})
-            for (u8& v : t->v[stm]) ++hist[v], v = clampv(v);
+            for (u8& v : t->v8[stm]) ++hist[v], v = narrow_put(clampv(narrow_get(v)));
         g_dir = outdir;
         write_file(*t, 0);
         auto  t2 = std::chrono::steady_clock::now();
         Table back(s);
-        if (!load_table(back) || back.v[0] != t->v[0] || back.v[1] != t->v[1])
+        if (!load_table(back) || !back.same_values(*t))
         {
             std::cerr << "mktb: ERROR " << s.name() << ": the repacked file does not read back\n";
             return 5;
@@ -1683,7 +1725,7 @@ int main(int argc, char** argv) {
             for (int i = 0; i < lay.n; ++i) sq[i] = int(rng() & 63);
             if (!valid(&lay, sq, stm)) continue;
             ++k;
-            u8   v  = lookup(pr, s, sq, stm);
+            val  v  = lookup(pr, s, sq, stm);
             auto mv = moves_of(&lay, sq, stm);
             std::cout << fen_of_slots(&lay, sq, stm) << "|" << describe(v) << "|";
             for (size_t j = 0; j < mv.size(); ++j) std::cout << (j ? " " : "") << mv[j];
