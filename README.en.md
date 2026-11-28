@@ -10,28 +10,62 @@
 
 </div>
 
-Exact endgame tables for **Makruk (Thai chess)** with up to **5 pieces** (both Khuns included), under
+Exact endgame tables for **Makruk (Thai chess)** with up to **6 pieces** (both Khuns included), under
 the Thai counting rules of 2569 (นับศักดิ์กระดาน / นับศักดิ์หมาก). Every position of every material
-is solved: who wins, and whether the win fits inside the count.
+is solved: who wins, in how many plies, and whether the win fits inside the count.
 
-- **Tables (download):** [huggingface.co/datasets/kiraro33/platoo-egtb-5men](https://huggingface.co/datasets/kiraro33/platoo-egtb-5men)
-  holds 145 `.mktbe` files (5 with 3 pieces, 30 with 4, 110 with 5), 10.5 GB.
-- **Engine:** [platoo-engine](https://github.com/kiraro33/platoo-engine) reads them. Build it with `tb=yes`,
-  then `setoption name TBPath value <folder>`.
-- **This repository:** the generator `mktb`, the [file format](FORMAT.md), and tools to check
-  tables against an engine.
+## Sets
+
+| Set | Files | Size | Download | Read by |
+|---|---|---|---|---|
+| **5 pieces, v1** | 145 `.mktbe` | 10.5 GB | [kiraro33/platoo-egtb-5men](https://huggingface.co/datasets/kiraro33/platoo-egtb-5men) | Platoo 1.2 and the current [platoo-engine](https://github.com/kiraro33/platoo-engine) |
+| **5 pieces, v2** | 145 `.mkts` + 61 `.mktr` | 4.5 GB | [kiraro33/platoo-egtb-5men-v2](https://huggingface.co/datasets/kiraro33/platoo-egtb-5men-v2) | Platoo 1.3 and later |
+| **6 pieces, v2** | 365 tables | about 690 GB | on request (see below) | Platoo 1.3 and later, together with 5 pieces v2 |
+
+The 5-pieces sets hold 5 tables with 3 pieces, 30 with 4 and 110 with 5; the 6-pieces set adds 365.
+
+**Getting the 6-pieces tables:** they are too large for a public download. Open an
+[issue](https://github.com/kiraro33/platoo-egtb/issues) saying what you want to use them for and how you
+can receive them (for example by sending a disk, or only some tables). You can also generate them
+yourself with `mktb` from this repository.
+
+**Try them online:** the analysis page [play.platoomakruk.in.th/analysis](https://play.platoomakruk.in.th/analysis)
+uses the 5-pieces v1 tables. With 5 pieces or fewer on the board the engine plays from the tables
+automatically.
+
+## v1 and v2
+
+Both versions give the same win/draw/loss for every position, with the count applied; every position
+was compared. They differ in how the tables are stored:
+
+| | v1 (`.mktbe`) | v2 (`.mkts` / `.mktr`) |
+|---|---|---|
+| Size of the 5-pieces set | 10.5 GB | 4.5 GB |
+| Index | every placement | tighter: Khun pair by symmetry, identical pieces counted once, Bia only on the ranks it can stand on |
+| Positions where a capture is best | stored | "don't care": the prober finds the value with a short capture search |
+| Tables with Bia | distance to mate or to a won count | WDL for the search (`.mkts`) + distance to the next Bia move or capture (DTZ, `.mktr`) for the root |
+| Pawnless tables | distance in plies | the same |
+| 6 pieces | no | yes |
+
+- An engine reads only one format. Use the set that matches your engine.
+- With Bia, the "mate in N" a v2 engine shows at the root counts plies to the next Bia move or
+  capture, not to mate. The moves still keep every won result inside the count.
+- In a test match (5,762 games, 10+0.1) the same engine with v2 tables scored -2.0 ± 2.4 Elo against
+  v1: no measurable difference.
 
 ## Use the tables
 
 ```
-huggingface-cli download kiraro33/platoo-egtb-5men --repo-type dataset --local-dir makruk-egtb
-sha256sum -c makruk-egtb/SHA256SUMS            # optional check
+hf download kiraro33/platoo-egtb-5men-v2 --repo-type dataset --local-dir makruk-egtb-v2
+sha256sum -c makruk-egtb-v2/SHA256SUMS         # optional check
 ```
 
-Then, in Platoo:
+(The v1 set is `kiraro33/platoo-egtb-5men`.) Then, in Platoo built with `tb=yes`; separate several
+folders with `;`:
 
 ```
-setoption name TBPath value /path/to/makruk-egtb
+setoption name TBPath value /path/to/makruk-egtb-v2
+setoption name TBPath value /path/to/makruk-egtb-v2;/path/to/egtb-6men
 ```
 
 When the root position is in the tables, Platoo prints a line like the one below. GUIs and bots
@@ -46,10 +80,12 @@ info string tb <win|draw|loss> <plies> raw <win|draw|loss> <bia|board|pieces|bar
 
 ## Build and run the generator
 
+`mktb` in this repository writes format v2 (the v1 set on Hugging Face was made with commit `0abd073`).
+
 ```
-bash build.sh                        # needs g++ (C++20), zstd, liblzma; see the script
+bash build.sh                        # needs g++ (C++20) and zstd; see the script
 ./mktb gen KRvK KSMvKN -d tables     # single tables (sub-tables are made on demand)
-bash generate_all.sh tables          # everything up to 5 pieces, then .mktbe for the engine
+bash generate_all.sh tables          # everything up to 5 pieces (generate_all.sh tables 64 6: up to 6, 64 threads)
 ./mktb probe -d tables "8/8/8/4k3/8/8/8/R3K3 w - - 0 1"
 ```
 
@@ -57,25 +93,28 @@ Commands:
 
 | command | what it does |
 |---|---|
-| `gen <SIG...>` | generate tables (`.mktbz`, xz blocks) |
-| `pack <SIG...>` | write the engine format `.mktbe` (zstd blocks, checked by reading back) |
-| `probe [fen...]` | print the value of positions (also reads `.mktbe`) |
+| `gen <SIG...>` | generate tables: `<SIG>.mkts` (+ `.mktr` with Bia), read back and checked |
+| `probe [fen...]` | print the value of positions |
 | `sample <SIG> <n> <seed>` | print random legal positions with their values and legal moves |
+| `compare <SIG...> -v1 <dir>` | compare every position with a v1 `.mktbe` |
+| `info <SIG...>` | index size of a signature |
 
 Options:
 
 - `-t` sets the threads.
 - `-d` sets the table folder.
 
-Resources for all 145 tables:
+Resources:
 
-- Memory: at most 4.5 GB (peak, KSPvKP).
-- Time: about 2.5 hours on a 24-thread machine.
+- All 145 5-pieces tables: about 1 hour on one cluster node.
+- All 365 6-pieces tables: about 146 node-hours; the largest tables need up to 137 GB of memory, and
+  the run needs several TB of scratch space.
 
 How it works:
 
-- Forward-iterative retrograde analysis, one byte per position, for both sides to move.
+- Retrograde analysis for both sides to move.
 - Captures and Bia promotions (to Met) lead into smaller tables, which `mktb` generates first.
+- [FORMAT.md](FORMAT.md) describes both file formats.
 
 ## Checks
 
@@ -84,6 +123,7 @@ How it works:
   the engine applies every move and reports the counting state.
 - `tools/tb_engine_test.py` checks the engine's own table probing (root scores, mate distances,
   best moves) against `mktb`.
+- The 5-pieces v2 set was compared with v1 at every position (`mktb compare`): all results agree.
 
 Both need a Platoo binary. See the usage notes at the top of each script.
 
