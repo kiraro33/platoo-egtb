@@ -14,24 +14,29 @@ Exact endgame tables for **Makruk (Thai chess)** with up to **6 pieces** (both K
 the Thai counting rules of 2569 (นับศักดิ์กระดาน / นับศักดิ์หมาก). Every position of every material
 is solved: who wins, in how many plies, and whether the win fits inside the count.
 
+> [!TIP]
+> **Try the tables online:** open the analysis page
+> **[play.platoomakruk.in.th/analysis](https://play.platoomakruk.in.th/analysis)**. With 5 pieces or
+> fewer on the board the engine plays from the tables (5-pieces v1) automatically.
+
 ## Sets
 
-| Set | Files | Size | Download | Read by |
+| Set | Files | Size | Download | Engine and how to use it |
 |---|---|---|---|---|
-| **5 pieces, v1** | 145 `.mktbe` | 10.5 GB | [kiraro33/platoo-egtb-5men](https://huggingface.co/datasets/kiraro33/platoo-egtb-5men) | Platoo 1.2 and the current [platoo-engine](https://github.com/kiraro33/platoo-engine) |
-| **5 pieces, v2** | 145 `.mkts` + 61 `.mktr` | 4.5 GB | [kiraro33/platoo-egtb-5men-v2](https://huggingface.co/datasets/kiraro33/platoo-egtb-5men-v2) | Platoo 1.3 and later |
-| **6 pieces, v2** | 365 tables | about 690 GB | on request (see below) | Platoo 1.3 and later, together with 5 pieces v2 |
+| **5 pieces, v1** | 145 `.mktbe` | 10.5 GB | [kiraro33/platoo-egtb-5men](https://huggingface.co/datasets/kiraro33/platoo-egtb-5men) | [platoo-engine](https://github.com/kiraro33/platoo-engine) built with `make tb=yes` (v1 is the default), then `TBPath value <5men-v1>`. Also used by the online analysis page |
+| **5 pieces, v2** | 145 `.mkts` + 61 `.mktr` | 4.5 GB | [kiraro33/platoo-egtb-5men-v2](https://huggingface.co/datasets/kiraro33/platoo-egtb-5men-v2) | platoo-engine built with `make tb=yes tbformat=v2`, then `TBPath value <5men-v2>` |
+| **6 pieces, v2** | 365 tables | about 690 GB | on request (see below) | same `tbformat=v2` build, together with 5 pieces v2: `TBPath value <5men-v2>;<6men>` |
 
-The 5-pieces sets hold 5 tables with 3 pieces, 30 with 4 and 110 with 5; the 6-pieces set adds 365.
+- An engine reads one format only: a `tbformat=v1` build ignores v2 files and the other way round (it
+  prints which `tbformat` the folder needs). Changing `tbformat` needs `make objclean` first.
+- Table support is a build option (`tb=yes`, needs zstd). The release binaries of platoo-engine are built
+  without it, so build from source to use the tables.
+- The 5-pieces sets hold 5 tables with 3 pieces, 30 with 4 and 110 with 5; the 6-pieces set adds 365.
 
 **Getting the 6-pieces tables:** they are too large for a public download. Open an
 [issue](https://github.com/kiraro33/platoo-egtb/issues) saying what you want to use them for and how you
 can receive them (for example by sending a disk, or only some tables). You can also generate them
 yourself with `mktb` from this repository.
-
-**Try them online:** the analysis page [play.platoomakruk.in.th/analysis](https://play.platoomakruk.in.th/analysis)
-uses the 5-pieces v1 tables. With 5 pieces or fewer on the board the engine plays from the tables
-automatically.
 
 ## v1 and v2
 
@@ -60,7 +65,7 @@ hf download kiraro33/platoo-egtb-5men-v2 --repo-type dataset --local-dir makruk-
 sha256sum -c makruk-egtb-v2/SHA256SUMS         # optional check
 ```
 
-(The v1 set is `kiraro33/platoo-egtb-5men`.) Then, in Platoo built with `tb=yes`; separate several
+(The v1 set is `kiraro33/platoo-egtb-5men`.) Then, in Platoo built with `tb=yes tbformat=v2` (`tb=yes` for the v1 set); separate several
 folders with `;`:
 
 ```

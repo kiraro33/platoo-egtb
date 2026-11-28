@@ -16,19 +16,24 @@
 - ต้องเดินอีกกี่ตา
 - ไล่จนได้ทันก่อนครบนับหรือไม่
 
+> [!TIP]
+> **ลองใช้ฐานข้อมูลออนไลน์ได้เลย:** เปิดหน้าวิเคราะห์
+> **[play.platoomakruk.in.th/analysis](https://play.platoomakruk.in.th/analysis)** เมื่อหมากบนกระดานเหลือไม่เกิน 5 ตัว
+> เอนจินจะเดินตามฐานข้อมูล (5 ตัว v1) ให้อัตโนมัติ
+
 ## ชุดข้อมูลที่มี
 
-| ชุด | ไฟล์ | ขนาด | ดาวน์โหลด | เอนจินที่อ่านได้ |
+| ชุด | ไฟล์ | ขนาด | ดาวน์โหลด | ใช้กับเอนจินไหน อย่างไร |
 |---|---|---|---|---|
-| **5 ตัว v1** | `.mktbe` 145 ไฟล์ | 10.5 GB | [kiraro33/platoo-egtb-5men](https://huggingface.co/datasets/kiraro33/platoo-egtb-5men) | Platoo 1.2 และ [platoo-engine](https://github.com/kiraro33/platoo-engine) รุ่นปัจจุบัน |
-| **5 ตัว v2** | `.mkts` 145 + `.mktr` 61 ไฟล์ | 4.5 GB | [kiraro33/platoo-egtb-5men-v2](https://huggingface.co/datasets/kiraro33/platoo-egtb-5men-v2) | Platoo ตั้งแต่ 1.3 |
-| **6 ตัว v2** | 365 ชุด | ประมาณ 690 GB | ขอได้ (ดูด้านล่าง) | Platoo ตั้งแต่ 1.3 ใช้คู่กับ 5 ตัว v2 |
+| **5 ตัว v1** | `.mktbe` 145 ไฟล์ | 10.5 GB | [kiraro33/platoo-egtb-5men](https://huggingface.co/datasets/kiraro33/platoo-egtb-5men) | [platoo-engine](https://github.com/kiraro33/platoo-engine) คอมไพล์ด้วย `make tb=yes` (v1 เป็นค่าเริ่มต้น) แล้วตั้ง `TBPath value <โฟลเดอร์ 5 ตัว v1>` หน้าวิเคราะห์ออนไลน์ใช้ชุดนี้ |
+| **5 ตัว v2** | `.mkts` 145 + `.mktr` 61 ไฟล์ | 4.5 GB | [kiraro33/platoo-egtb-5men-v2](https://huggingface.co/datasets/kiraro33/platoo-egtb-5men-v2) | platoo-engine คอมไพล์ด้วย `make tb=yes tbformat=v2` แล้วตั้ง `TBPath value <โฟลเดอร์ 5 ตัว v2>` |
+| **6 ตัว v2** | 365 ชุด | ประมาณ 690 GB | ขอได้ (ดูด้านล่าง) | ใช้เอนจินที่คอมไพล์ `tbformat=v2` เหมือนกัน คู่กับ 5 ตัว v2: `TBPath value <5 ตัว v2>;<6 ตัว>` |
 
-ชุด 5 ตัวมีหมาก 3 ตัว 5 ชุด, 4 ตัว 30 ชุด, 5 ตัว 110 ชุด ส่วนชุด 6 ตัวเพิ่มอีก 365 ชุด
+- เอนจินแต่ละตัวอ่านได้รูปแบบเดียว ตัวที่คอมไพล์เป็น v1 จะไม่อ่านไฟล์ v2 และกลับกัน (เอนจินจะบอกว่าโฟลเดอร์นั้นต้องใช้ `tbformat` แบบไหน) เปลี่ยน `tbformat` ต้องสั่ง `make objclean` ก่อน
+- การอ่านฐานข้อมูลเป็นตัวเลือกตอนคอมไพล์ (`tb=yes` ต้องมี zstd) ไฟล์โปรแกรมใน release ของ platoo-engine คอมไพล์แบบไม่มีส่วนนี้ ถ้าจะใช้ฐานข้อมูลต้องคอมไพล์เอง
+- ชุด 5 ตัวมีหมาก 3 ตัว 5 ชุด, 4 ตัว 30 ชุด, 5 ตัว 110 ชุด ส่วนชุด 6 ตัวเพิ่มอีก 365 ชุด
 
 **ขอชุด 6 ตัว:** ไฟล์ใหญ่เกินกว่าจะวางให้ดาวน์โหลดทั่วไป ถ้าต้องการใช้ เปิด [issue](https://github.com/kiraro33/platoo-egtb/issues) บอกว่าจะใช้ทำอะไรและสะดวกรับไฟล์ทางไหน (เช่น ส่งฮาร์ดดิสก์มา หรือขอเฉพาะบางชุด) หรือสร้างเองด้วย `mktb` ใน repo นี้ก็ได้
-
-**ลองใช้ออนไลน์:** หน้าวิเคราะห์ [play.platoomakruk.in.th/analysis](https://play.platoomakruk.in.th/analysis) ใช้ฐานข้อมูล 5 ตัว v1 เมื่อหมากบนกระดานเหลือไม่เกิน 5 ตัว เอนจินจะเดินตามฐานข้อมูลให้อัตโนมัติ
 
 ## v1 กับ v2 ต่างกันอย่างไร
 
@@ -56,7 +61,7 @@ hf download kiraro33/platoo-egtb-5men-v2 --repo-type dataset --local-dir makruk-
 sha256sum -c makruk-egtb-v2/SHA256SUMS
 ```
 
-จากนั้นบอก Platoo (คอมไพล์ด้วย `tb=yes`) ว่าไฟล์อยู่ที่โฟลเดอร์ไหน ถ้ามีหลายโฟลเดอร์ เช่น 5 ตัว v2 กับ 6 ตัว ให้คั่นด้วย `;`:
+จากนั้นบอก Platoo (คอมไพล์ด้วย `tb=yes tbformat=v2` สำหรับชุด v2, `tb=yes` สำหรับชุด v1) ว่าไฟล์อยู่ที่โฟลเดอร์ไหน ถ้ามีหลายโฟลเดอร์ เช่น 5 ตัว v2 กับ 6 ตัว ให้คั่นด้วย `;`:
 
 ```
 setoption name TBPath value /path/to/makruk-egtb-v2
